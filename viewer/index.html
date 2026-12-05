@@ -82,13 +82,21 @@ function flatMesh(polys, color, y, rough=0.95){
 // 바다(기본 바탕) + OSM 해안선 기반 육지 + 토지피복
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(30000,30000), new THREE.MeshStandardMaterial({color:'#56707c',roughness:0.25,metalness:0.1}));
 ground.rotation.x=-Math.PI/2; ground.position.y=-0.6; ground.receiveShadow=true; scene.add(ground);
-flatMesh(D.land, '#8e8a6f', 0.0);                 // 개발 안 된 땅: 누런 풀밭 (항공사진 기준)
-const LUC = {golf:'#6f8d4c', wood:'#4f6340', grass:'#76835a', pitch:'#5f7a52', soil:'#a39377', wet:'#6b775c', park_lot:'#77787a', resi:'#6c7757', paved:'#9a988f', rock:'#8d8a84'};
-const luY = {soil:0.005, resi:0.008, paved:0.01, grass:0.012, wood:0.014, golf:0.012, wet:0.012, pitch:0.016, park_lot:0.016, rock:0.012};
-for(const c in LUC){ flatMesh(D.LU.filter(o=>o.c===c).map(o=>o.r), LUC[c], luY[c]); }
+// 지면: Sentinel-2 위성영상 (EOX s2cloudless 2023, CC BY-NC-SA 4.0) — 실제 송도의 녹지·나대지·물 색
+const GI = await (await fetch('ground.json')).json();
+{
+  const tex = await new THREE.TextureLoader().loadAsync('ground.jpg');
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const w=GI.x1-GI.x0, h=GI.z1-GI.z0;
+  const g=new THREE.PlaneGeometry(w,h); g.rotateX(-Math.PI/2); g.translate(GI.x0+w/2,0,GI.z0+h/2);
+  const gm=new THREE.MeshStandardMaterial({map:tex,roughness:0.95});
+  // 위성영상의 그림자(검은 부분)가 바닥에 그대로 찍히지 않게 어두운 값을 들어 올림
+  gm.onBeforeCompile=s=>{ s.fragmentShader=s.fragmentShader.replace('#include <map_fragment>','#include <map_fragment>\n diffuseColor.rgb = max(diffuseColor.rgb, vec3(0.16,0.16,0.13)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42,0.41,0.36), 0.18);'); };
+  const m=new THREE.Mesh(g,gm);
+  m.receiveShadow=true; scene.add(m);
+}
 flatMesh(D.K, '#8d9172', 0.02);
-const water = flatMesh(D.W, '#5f7884', 0.03, 0.15);
-if(water){ water.material.metalness=0.2; }
+
 // ---------- 도로 ----------
 // 차로 폭: 도로의 구조·시설 기준에 관한 규칙 (3.0~3.5m) → 간선 3.25m, 국지 3.0m
 const LANEW = {motorway:3.5,trunk:3.5,primary:3.25,secondary:3.25,tertiary:3.25,primary_link:3.25,secondary_link:3.25,tertiary_link:3.25,residential:3.0,unclassified:3.0,service:3.0,living_street:3.0};
@@ -113,11 +121,18 @@ function ribbon(pts, w, y, off=0){
   g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
   g.setIndex(idx); g.computeVertexNormals(); return g;
 }
+const curbG=[];
+function curbWalls(pts,w,h){ // 보도 양쪽 경계석 수직면 (보도 높이 15cm)
+  const n=pts.length; if(n<2) return null; const pos=[],idx=[];
+  for(let i=0;i<n;i++){ const a=pts[Math.max(0,i-1)], b=pts[Math.min(n-1,i+1)]; let dx=b[0]-a[0],dz=b[1]-a[1]; const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L; const nx=-dz,nz=dx, p=pts[i];
+    for(const sd of [-1,1]){ const x=p[0]+nx*w/2*sd, z=p[1]+nz*w/2*sd; pos.push(x,0,z, x,h,z); } }
+  for(let i=0;i<n-1;i++) for(let k=0;k<2;k++){ const a=i*4+k*2, b=(i+1)*4+k*2; idx.push(a,b,a+1, a+1,b,b+1, a,a+1,b, a+1,b+1,b); }
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3)); g.setIndex(idx); g.computeVertexNormals(); return g; }
 const roadG=[], sideG=[], bikeG=[], whiteDash=[], whiteSolid=[], yellow=[];
 const roadInfo=[]; // 횡단보도 방향 계산용
 for(const r of D.R){
   const h=r.h;
-  if(PATHW[h]){ if(r.c) continue; const g=ribbon(r.p, PATHW[h], h==='cycleway'?0.13:0.15); if(g) (h==='cycleway'?bikeG:sideG).push(g); continue; }
+  if(PATHW[h]){ if(r.c) continue; const g=ribbon(r.p, PATHW[h], h==='cycleway'?0.13:0.15); if(g) (h==='cycleway'?bikeG:sideG).push(g); if(h!=='cycleway'){ const c=curbWalls(r.p,PATHW[h],0.15); if(c) curbG.push(c);} continue; }
   if(!LANEW[h]) continue;
   const lanes = r.l || DEFL[h] || 2, lw = LANEW[h];
   const W = r.w || lanes*lw;
@@ -140,6 +155,7 @@ const asphalt = new THREE.MeshStandardMaterial({color:'#55575a',roughness:0.92})
 addMerged(sideG, new THREE.MeshStandardMaterial({color:'#b9b4aa',roughness:0.95}));
 addMerged(bikeG, new THREE.MeshStandardMaterial({color:'#9a4a42',roughness:0.9}));
 addMerged(roadG, asphalt);
+addMerged(curbG, new THREE.MeshStandardMaterial({color:'#c9c6bf',roughness:0.85,side:THREE.DoubleSide}));
 const lineMat = (c, dash) => { const m=new THREE.MeshStandardMaterial({color:c,roughness:0.6});
   if(dash) m.onBeforeCompile = s=>{ // 일반도로 차선 점선: 도색 3m / 빈칸 5m (도로교통공단 노면표시 매뉴얼)
     s.vertexShader = s.vertexShader.replace('#include <uv_pars_vertex>','#include <uv_pars_vertex>\nvarying vec2 vD;').replace('#include <begin_vertex>','#include <begin_vertex>\nvD=uv;');
@@ -156,8 +172,8 @@ function nearestRoad(x,z){
   for(const r of roadInfo){ const p=r.p; for(let i=0;i<p.length-1;i++){
     const ax=p[i][0],az=p[i][1],bx=p[i+1][0],bz=p[i+1][1], dx=bx-ax,dz=bz-az, L2=dx*dx+dz*dz||1;
     let t=((x-ax)*dx+(z-az)*dz)/L2; t=Math.max(0,Math.min(1,t));
-    const d=Math.hypot(ax+dx*t-x, az+dz*t-z); if(d<bd){bd=d; best={dir:[dx/Math.sqrt(L2),dz/Math.sqrt(L2)], W:r.W};} } }
-  return bd<6? best:null;
+    const d=Math.hypot(ax+dx*t-x, az+dz*t-z); if(d<bd){bd=d; best={dir:[dx/Math.sqrt(L2),dz/Math.sqrt(L2)], W:r.W, px:ax+dx*t, pz:az+dz*t};} } }
+  return bd<(arguments[2]||6)? best:null;
 }
 const cwW=[], cwY=[];
 for(const c of D.pts.cross){
@@ -330,6 +346,53 @@ function updateTreeLOD(){ const p=camera.position, R=p.y>200? 0 : 450; for(const
 }
 const treeCount=Object.values(treeSlots).flat().reduce((a,l)=>a+l.length,0);
 
+
+// ---------- 버스정류장 (OSM bus_stop 위치) ----------
+// 사진 기준: 진회색 평지붕, 뒷면 유리, 벤치, 도착안내 단말기(BIT)
+{
+  const parts=[], glass=[], bit=[];
+  const post=(x,z)=>{const g=new THREE.BoxGeometry(0.1,2.6,0.1); g.translate(x,1.3,z); return g;};
+  const roof=new THREE.BoxGeometry(5.0,0.12,1.8); roof.translate(0,2.66,0);
+  const bench=new THREE.BoxGeometry(3.2,0.08,0.45); bench.translate(0,0.45,-0.45);
+  const shelterFrame=mergeGeometries([roof,bench,post(-2.4,-0.8),post(2.4,-0.8),post(-2.4,0.7),post(2.4,0.7)]);
+  const back=new THREE.BoxGeometry(4.8,2.0,0.04); back.translate(0,1.2,-0.82);
+  const scr=new THREE.BoxGeometry(0.9,0.4,0.12); scr.translate(1.6,2.35,0.6);
+  const mats=[];
+  for(const b of D.pts.bus){
+    const r=nearestRoad(b[0],b[1],25); if(!r) continue;
+    const [dx,dz]=r.dir; let nx=-dz,nz=dx;
+    // 정류장 노드가 도로 어느 쪽에 있는지 → 그쪽 보도로
+    const side = ((b[0]-r.px)*nx+(b[1]-r.pz)*nz) >= 0 ? 1 : -1; nx*=side; nz*=side;
+    const off=r.W/2+3.0, x=r.px+nx*off, z=r.pz+nz*off;
+    if(inBuilding(x,z)) continue;
+    const m=new THREE.Matrix4().makeRotationY(Math.atan2(nx,nz)+Math.PI).setPosition(x,0.15,z); mats.push(m);
+  }
+  const mk=(g,mat)=>{ const im=new THREE.InstancedMesh(g,mat,mats.length); mats.forEach((m,i)=>im.setMatrixAt(i,m)); im.castShadow=true; im.receiveShadow=true; scene.add(im); };
+  mk(shelterFrame,new THREE.MeshStandardMaterial({color:'#3b3d40',roughness:0.6,metalness:0.4}));
+  mk(back,new THREE.MeshStandardMaterial({color:'#9fb3bb',roughness:0.05,metalness:0.1,transparent:true,opacity:0.35}));
+  mk(scr,new THREE.MeshStandardMaterial({color:'#111',emissive:'#1f6',emissiveIntensity:0.25}));
+  window.__busCount=mats.length;
+}
+// ---------- 볼라드 (횡단보도 양끝) ----------
+// 교통약자의 이동편의 증진법 시행규칙: 높이 80~100cm, 지름 10~20cm, 간격 1.5m 내외
+{
+  const mats=[];
+  for(const c of D.pts.cross){
+    const r=nearestRoad(c[0],c[1]); if(!r) continue;
+    const [dx,dz]=r.dir, nx=-dz, nz=dx;
+    for(const sd of [-1,1]) for(const k of [-1.5,0,1.5]){
+      const x=c[0]+nx*(r.W/2+0.9)*sd+dx*k, z=c[1]+nz*(r.W/2+0.9)*sd+dz*k;
+      if(inBuilding(x,z)) continue;
+      mats.push(new THREE.Matrix4().setPosition(x,0.15,z));
+    }
+  }
+  const g=new THREE.CylinderGeometry(0.075,0.075,0.9,10); g.translate(0,0.45,0);
+  const band=new THREE.CylinderGeometry(0.077,0.077,0.06,10); band.translate(0,0.75,0);
+  const a=new THREE.InstancedMesh(g,new THREE.MeshStandardMaterial({color:'#222326',roughness:0.5}),mats.length);
+  const b=new THREE.InstancedMesh(band,new THREE.MeshStandardMaterial({color:'#e8e8e8',roughness:0.3}),mats.length);
+  mats.forEach((m,i)=>{a.setMatrixAt(i,m);b.setMatrixAt(i,m);}); a.castShadow=true; scene.add(a); scene.add(b);
+}
+
 // ---------- 시점 ----------
 const views=[];
 function centerOfRoad(name){ const rs=D.R.filter(r=>r.n===name); if(!rs.length) return null; const all=rs.flatMap(r=>r.p); const m=all[Math.floor(all.length/2)]; return m; }
@@ -379,7 +442,12 @@ function setWalk(on, pos, dir){
   if(on){ eye.set(pos[0],1.6,pos[2]); look.yaw=Math.atan2(-dir[0],-dir[2]); look.pitch=0.05; }
 }
 function go(v){
-  if(v.street){ setWalk(true, v.pos, [v.tgt[0]-v.pos[0],0,v.tgt[2]-v.pos[2]]); }
+  if(v.street){
+    // 시작 위치를 가장 가까운 차로 한가운데로 옮김 (중앙분리대·가로등 기둥 피하기)
+    let pos=v.pos; const r=nearestRoad(pos[0],pos[2],40);
+    if(r){ const nx=-r.dir[1], nz=r.dir[0], lane=Math.max(1.6, r.W/2-1.7); pos=[r.px+nx*lane,1.6,r.pz+nz*lane];
+      const d=[v.tgt[0]-pos[0],v.tgt[2]-pos[2]], f=Math.sign(d[0]*r.dir[0]+d[1]*r.dir[1])||1; setWalk(true,pos,[r.dir[0]*f,0,r.dir[1]*f]); }
+    else setWalk(true, v.pos, [v.tgt[0]-v.pos[0],0,v.tgt[2]-v.pos[2]]); }
   else { setWalk(false); camera.position.set(...v.pos); controls.target.set(...v.tgt); controls.update(); }
 }
 sel.onchange=()=>go(views[+sel.value]);
@@ -405,7 +473,7 @@ function stepWalk(){
 go(views[0]);
 const nV=D.B.filter(b=>b.v).length, nU=D.B.length-nV;
 document.getElementById('info').innerHTML =
- `실제 OpenStreetMap 데이터 · 건물 ${D.B.length.toLocaleString()}동 (높이 확인 ${nV.toLocaleString()} / 미확인 ${nU}) · 도로 ${D.R.length.toLocaleString()} · 신호등 ${D.pts.sig.length} · 횡단보도 ${D.pts.cross.length} · 가로수 ${treeCount.toLocaleString()}<br>상공: 한 손가락 이동 · 두 손가락 회전/확대 &nbsp;|&nbsp; 거리: 드래그로 둘러보기 · 조이스틱으로 걷기 · 건물 탭 = 이름·높이 출처`;
+ `지도 © OpenStreetMap 기여자 · 위성영상 Sentinel-2 cloudless 2023 by EOX (CC BY-NC-SA 4.0) · 건물 ${D.B.length.toLocaleString()}동 (높이 확인 ${nV.toLocaleString()} / 미확인 ${nU}) · 도로 ${D.R.length.toLocaleString()} · 신호등 ${D.pts.sig.length} · 횡단보도 ${D.pts.cross.length} · 가로수 ${treeCount.toLocaleString()}<br>상공: 한 손가락 이동 · 두 손가락 회전/확대 &nbsp;|&nbsp; 거리: 드래그로 둘러보기 · 조이스틱으로 걷기 · 건물 탭 = 이름·높이 출처`;
 
 // ---------- 건물 탭 ----------
 const ray=new THREE.Raycaster(), ptr=new THREE.Vector2();
