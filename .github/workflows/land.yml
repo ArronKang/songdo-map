@@ -1,0 +1,29 @@
+name: land-polygons
+on:
+  push:
+    paths: ['.github/workflows/land.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  land:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GDAL
+        run: sudo apt-get update && sudo apt-get install -y gdal-bin unzip
+      - name: Download OSM land polygons (osmdata.openstreetmap.de)
+        run: wget -q https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip && unzip -q land-polygons-split-4326.zip
+      - name: Clip to Songdo
+        run: |
+          mkdir -p data
+          ogr2ogr -f GeoJSON -spat 126.55 37.32 126.74 37.46 -clipsrc 126.55 37.32 126.74 37.46 data/land.geojson land-polygons-split-4326/land_polygons.shp
+          ls -la data
+      - name: Commit
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add data/land.geojson
+          git commit -m "Songdo land polygons (OSM coastline)" || echo nothing
+          git pull --rebase
+          git push
