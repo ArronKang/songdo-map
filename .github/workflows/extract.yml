@@ -1,0 +1,30 @@
+name: extract-songdo
+on:
+  push:
+    paths: ['.github/workflows/extract.yml','scripts/**']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y osmium-tool
+      - name: Download South Korea extract
+        run: wget -q https://download.geofabrik.de/asia/south-korea-latest.osm.pbf
+      - name: Cut Songdo area
+        run: |
+          osmium extract -b 126.59,37.35,126.70,37.43 south-korea-latest.osm.pbf -o songdo.osm.pbf --overwrite
+          mkdir -p data
+          osmium export songdo.osm.pbf -o data/songdo.geojson --overwrite -f geojson
+          cp songdo.osm.pbf data/songdo.osm.pbf
+          ls -la data
+      - name: Commit data
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add data
+          git commit -m "Songdo OSM extract" || echo nothing
+          git push
