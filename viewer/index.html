@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>송도 1:1 — 국제업무지구</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#d3d6d9;font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+canvas{display:block;touch-action:none}
+#ui{position:fixed;left:10px;top:10px;right:10px;display:flex;flex-wrap:wrap;gap:6px;pointer-events:none}
+#ui>*{pointer-events:auto}
+button,select{font:13px inherit;border:0;border-radius:8px;padding:8px 10px;background:rgba(255,255,255,.88);color:#222;box-shadow:0 1px 4px rgba(0,0,0,.15)}
+button.on{background:#2b2d31;color:#fff}
+#info{position:fixed;left:10px;bottom:10px;max-width:calc(100% - 20px);font-size:12px;line-height:1.45;background:rgba(255,255,255,.88);border-radius:8px;padding:8px 10px;color:#333;box-shadow:0 1px 4px rgba(0,0,0,.15)}
+#load{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:15px;color:#444;background:#d3d6d9}
+#pick{position:fixed;right:10px;bottom:10px;max-width:60%;font-size:12px;background:rgba(20,20,22,.85);color:#fff;border-radius:8px;padding:8px 10px;display:none}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="load">송도 지도 데이터 불러오는 중…</div>
+<div id="ui">
+ <select id="view"></select>
+ <button id="walk">거리 시점</button>
+ <button id="unv">미확인 건물 표시</button>
+</div>
+<div id="info"></div>
+<div id="pick"></div>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+
+const D = await (await fetch('songdo_core.json')).json();
+document.getElementById('load').remove();
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+// 흐린 겨울 하늘 (사용자 사진 기준: 균일한 회백색, 먼 건물일수록 흐려짐)
+const SKY = new THREE.Color('#d4d7da');
+scene.background = SKY;
+scene.fog = new THREE.FogExp2(SKY, 0.00042);
+const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.3, 9000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.maxPolarAngle = Math.PI*0.495;
+
+scene.add(new THREE.HemisphereLight('#eef1f4','#7a7a74',2.2));
+const sun = new THREE.DirectionalLight('#ffffff',0.9);
+sun.position.set(-600,900,500); sun.castShadow = true;
+sun.shadow.mapSize.set(4096,4096);
+Object.assign(sun.shadow.camera,{left:-1600,right:1600,top:1600,bottom:-1600,near:10,far:3000});
+sun.shadow.bias=-0.0004; sun.shadow.radius=6;
+scene.add(sun);
+
+// ---------- 공용 ----------
+const v2 = p => new THREE.Vector2(p[0], -p[1]);   // Shape는 XY, 회전 후 XZ로
+function shapeOf(r, holes){
+  const s = new THREE.Shape(r.map(v2));
+  if(holes) for(const h of holes) if(h.length>2) s.holes.push(new THREE.Path(h.map(v2)));
+  return s;
+}
+function flatMesh(polys, color, y, rough=0.95){
+  const gs=[]; for(const r of polys){ if(r.length<3) continue; const g=new THREE.ShapeGeometry(shapeOf(r)); g.rotateX(-Math.PI/2); g.translate(0,y,0); gs.push(g); }
+  if(!gs.length) return;
+  const m = new THREE.Mesh(mergeGeometries(gs), new THREE.MeshStandardMaterial({color, roughness:rough}));
+  m.receiveShadow = true; scene.add(m); return m;
+}
+
+// ---------- 지면·공원·물 ----------
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(12000,12000), new THREE.MeshStandardMaterial({color:'#a7a59e',roughness:1}));
+ground.rotation.x=-Math.PI/2; ground.receiveShadow=true; scene.add(ground);
+flatMesh(D.K, '#8d9172', 0.03);            // 겨울 잔디 (사진: 누런빛 도는 녹색)
+const water = flatMesh(D.W, '#6f8796', 0.06, 0.15);
+if(water){ water.material.metalness=0.2; water.material.envMapIntensity=1; }
+
+// ---------- 도로 ----------
+// 차로 폭: 도로의 구조·시설 기준에 관한 규칙 (3.0~3.5m) → 간선 3.25m, 국지 3.0m
+const LANEW = {motorway:3.5,trunk:3.5,primary:3.25,secondary:3.25,tertiary:3.25,primary_link:3.25,secondary_link:3.25,tertiary_link:3.25,residential:3.0,unclassified:3.0,service:3.0,living_street:3.0};
+const DEFL = {motorway:6,trunk:6,primary:6,secondary:4,tertiary:4,residential:2,unclassified:2,service:1,living_street:1,primary_link:1,secondary_link:1,tertiary_link:1};
+const PATHW = {footway:3,pedestrian:6,cycleway:2,path:2,steps:2};
+function ribbon(pts, w, y, off=0){
+  // 폴리라인 → 폭 w 리본, uv.x = 누적거리
+  const n=pts.length; if(n<2) return null;
+  const pos=[], uv=[], idx=[]; let dist=0;
+  for(let i=0;i<n;i++){
+    const p=pts[i], a=pts[Math.max(0,i-1)], b=pts[Math.min(n-1,i+1)];
+    let dx=b[0]-a[0], dz=b[1]-a[1]; const L=Math.hypot(dx,dz)||1; dx/=L; dz/=L;
+    let nx=-dz, nz=dx;
+    if(i>0) dist+=Math.hypot(p[0]-pts[i-1][0],p[1]-pts[i-1][1]);
+    const l=off-w/2, r=off+w/2;
+    pos.push(p[0]+nx*l,y,p[1]+nz*l, p[0]+nx*r,y,p[1]+nz*r);
+    uv.push(dist,0, dist,1);
+    if(i<n-1){ const k=i*2; idx.push(k,k+1,k+2, k+1,k+3,k+2); }
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+  g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+const roadG=[], sideG=[], bikeG=[], whiteDash=[], whiteSolid=[], yellow=[];
+const roadInfo=[]; // 횡단보도 방향 계산용
+for(const r of D.R){
+  const h=r.h;
+  if(PATHW[h]){ const g=ribbon(r.p, PATHW[h], 0.05); if(g) (h==='cycleway'?bikeG:sideG).push(g); continue; }
+  if(!LANEW[h]) continue;
+  const lanes = r.l || DEFL[h] || 2, lw = LANEW[h];
+  const W = r.w || lanes*lw;
+  const y = 0.08 + (r.b? 0:0);
+  const g=ribbon(r.p, W, y); if(!g) continue; roadG.push(g);
+  roadInfo.push({p:r.p, W, h});
+  if(h==='service') continue;
+  // 차선: 양방향이면 중앙 황색 복선, 차로 사이 백색 점선
+  if(!r.o && lanes>=2){
+    yellow.push(ribbon(r.p,0.15,y+0.01,-0.18), ribbon(r.p,0.15,y+0.01,0.18));
+    const per = Math.floor(lanes/2);
+    for(let k=1;k<per;k++){ whiteDash.push(ribbon(r.p,0.15,y+0.01,-k*lw), ribbon(r.p,0.15,y+0.01,k*lw)); }
+  } else if(lanes>=2){
+    for(let k=1;k<lanes;k++) whiteDash.push(ribbon(r.p,0.15,y+0.01,-W/2+k*lw));
+  }
+  if(lanes>=2){ whiteSolid.push(ribbon(r.p,0.15,y+0.01,-W/2+0.4), ribbon(r.p,0.15,y+0.01,W/2-0.4)); }
+}
+function addMerged(list, mat, shadow=true){ const L=list.filter(Boolean); if(!L.length) return; const m=new THREE.Mesh(mergeGeometries(L), mat); m.receiveShadow=shadow; scene.add(m); return m; }
+const asphalt = new THREE.MeshStandardMaterial({color:'#55575a',roughness:0.92,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-4});
+addMerged(sideG, new THREE.MeshStandardMaterial({color:'#b9b4aa',roughness:0.95,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2}));
+addMerged(bikeG, new THREE.MeshStandardMaterial({color:'#9a4a42',roughness:0.9,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-3}));
+addMerged(roadG, asphalt);
+const lineMat = (c, dash) => { const m=new THREE.MeshStandardMaterial({color:c,roughness:0.6,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-8});
+  if(dash) m.onBeforeCompile = s=>{ // 일반도로 차선 점선: 도색 3m / 빈칸 5m (도로교통공단 노면표시 매뉴얼)
+    s.vertexShader = s.vertexShader.replace('#include <uv_pars_vertex>','#include <uv_pars_vertex>\nvarying vec2 vD;').replace('#include <begin_vertex>','#include <begin_vertex>\nvD=uv;');
+    s.fragmentShader = s.fragmentShader.replace('#include <clipping_planes_pars_fragment>','#include <clipping_planes_pars_fragment>\nvarying vec2 vD;').replace('void main() {','void main() {\nif(mod(vD.x,8.0)>3.0) discard;'); };
+  return m; };
+addMerged(whiteDash, lineMat('#e8e8e4',true), false);
+addMerged(whiteSolid, lineMat('#e8e8e4',false), false);
+addMerged(yellow, lineMat('#d9a21b',false), false);
+
+// ---------- 횡단보도 ----------
+// 어린이보호구역(학교 반경 300m, 도로교통법 시행규칙) 안은 노란색 (경찰청 2022 노란 횡단보도)
+function nearestRoad(x,z){
+  let best=null, bd=1e9;
+  for(const r of roadInfo){ const p=r.p; for(let i=0;i<p.length-1;i++){
+    const ax=p[i][0],az=p[i][1],bx=p[i+1][0],bz=p[i+1][1], dx=bx-ax,dz=bz-az, L2=dx*dx+dz*dz||1;
+    let t=((x-ax)*dx+(z-az)*dz)/L2; t=Math.max(0,Math.min(1,t));
+    const d=Math.hypot(ax+dx*t-x, az+dz*t-z); if(d<bd){bd=d; best={dir:[dx/Math.sqrt(L2),dz/Math.sqrt(L2)], W:r.W};} } }
+  return bd<6? best:null;
+}
+const cwW=[], cwY=[];
+for(const c of D.pts.cross){
+  const r=nearestRoad(c[0],c[1]); if(!r) continue;
+  const [dx,dz]=r.dir, nx=-dz, nz=dx;
+  const school = D.sch.some(s=>Math.hypot(s[0]-c[0],s[1]-c[1])<300);
+  // 줄무늬 폭 0.5m, 간격 0.5m, 횡단보도 폭 4m (교통노면표시 설치·관리 매뉴얼)
+  const len=r.W+1, n=Math.floor(len/1.0);
+  for(let k=0;k<n;k++){
+    const t=-len/2+k*1.0+0.25;
+    const cx=c[0]+nx*t, cz=c[1]+nz*t;
+    const g=new THREE.PlaneGeometry(0.5,4); g.rotateX(-Math.PI/2);
+    g.rotateY(-Math.atan2(nz,nx)); g.translate(cx,0.1,cz);
+    (school?cwY:cwW).push(g);
+  }
+}
+addMerged(cwW, lineMat('#e9e9e5',false), false);
+addMerged(cwY, lineMat('#e0b21e',false), false);
+
+// ---------- 건물 ----------
+// 파사드 셰이더: 층고마다 창 띠, 기둥 간격 반복
+function facadeMat(base, glass, floorH, colW, glassRatio){
+  const m=new THREE.MeshStandardMaterial({color:base, roughness:0.75, metalness:0.05});
+  m.onBeforeCompile = s=>{
+    s.uniforms.uGlass={value:new THREE.Color(glass)};
+    s.vertexShader = s.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 vW; varying vec3 vN;')
+      .replace('#include <worldpos_vertex>','#include <worldpos_vertex>\nvW=(modelMatrix*vec4(transformed,1.0)).xyz; vN=normalize(mat3(modelMatrix)*objectNormal);');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 vW; varying vec3 vN; uniform vec3 uGlass;')
+      .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+      if(abs(vN.y)<0.5){
+        float u = abs(vN.x)>abs(vN.z)? vW.z : vW.x;
+        float fy = fract(vW.y/${floorH.toFixed(2)});
+        float fx = fract(u/${colW.toFixed(2)});
+        float win = step(${(1-glassRatio).toFixed(2)}, fy) * step(0.08,fx)*step(fx,0.92);
+        float lod = clamp(max(fwidth(vW.y/${floorH.toFixed(2)}), fwidth(u/${colW.toFixed(2)}))*2.5-0.4,0.0,1.0);
+        if(vW.y<${(floorH*0.95).toFixed(2)}) win = step(0.15,fy)*step(0.05,fx)*step(fx,0.95);
+        float rnd = fract(sin(dot(floor(vec2(u/${colW.toFixed(2)},vW.y/${floorH.toFixed(2)})),vec2(12.9898,78.233)))*43758.5);
+        vec3 g = uGlass*(0.85+0.3*rnd) + vec3(0.06)*smoothstep(0.0,1.0,vN.y*0.5+0.5);
+        win = mix(win, ${glassRatio.toFixed(2)}*0.85, lod);
+        diffuseColor.rgb = mix(diffuseColor.rgb, g, win);
+        roughnessFactor = mix(roughnessFactor, 0.12, win);
+      }`);
+  };
+  return m;
+}
+const MATS = {
+  tower: facadeMat('#8d9aa3','#5d7586',3.9,1.5,0.78),     // 커튼월 업무·주상복합 (사진: 청회색 유리)
+  apt:   facadeMat('#e7e6e1','#6c8088',2.9,2.6,0.45),     // 아파트: 흰 벽 + 창 띠
+  low:   facadeMat('#a9a69f','#55636b',4.2,3.0,0.55),     // 상가·근생
+  pub:   facadeMat('#c8c4bb','#5d6a70',4.5,4.0,0.35),
+  unv:   new THREE.MeshStandardMaterial({color:'#e07a2f',roughness:0.8,transparent:true,opacity:0.55}),
+};
+const groups={tower:[],apt:[],low:[],pub:[],unv:[]};
+const pickList=[];
+for(const b of D.B){
+  if(b.r.length<3) continue;
+  const depth=Math.max(0.5,b.h-(b.m||0));
+  let g; try{ g=new THREE.ExtrudeGeometry(shapeOf(b.r,b.hl),{depth,bevelEnabled:false}); }catch(e){continue;}
+  g.rotateX(-Math.PI/2); g.translate(0,b.m||0,0);
+  g.deleteAttribute('uv');
+  let k;
+  if(!b.v) k='unv';
+  else if(['apartments','residential','house','dormitory'].includes(b.t)) k = b.h>90 && /퍼스트월드|아트윈|센트로드/.test(b.n)? 'tower':'apt';
+  else if(b.h>=60) k='tower';
+  else if(['school','public','civic','museum','university'].includes(b.t)) k='pub';
+  else k='low';
+  groups[k].push(g); pickList.push(b);
+}
+const meshes={};
+for(const k in groups){ if(!groups[k].length) continue; const m=new THREE.Mesh(mergeGeometries(groups[k]),MATS[k]); m.castShadow=k!=='unv'; m.receiveShadow=true; scene.add(m); meshes[k]=m; }
+if(meshes.unv) meshes.unv.visible=false;
+
+// ---------- 신호등 (OSM traffic_signals 위치) ----------
+// 지주 + 가로팔(사진: 회색 원형 강관, 3색 가로형 신호등)
+{
+  const poleG=[], armG=[], boxG=[], lampR=[], lampG=[];
+  for(const s of D.pts.sig){
+    const r=nearestRoad(s[0],s[1]); if(!r) continue;
+    const [dx,dz]=r.dir, nx=-dz, nz=dx;
+    const px=s[0]+nx*(r.W/2+1.2), pz=s[1]+nz*(r.W/2+1.2);   // 도로 가장자리 밖에 지주
+    const pole=new THREE.CylinderGeometry(0.14,0.17,7.5,10); pole.translate(px,3.75,pz); poleG.push(pole);
+    const armLen=Math.min(r.W*0.6,10);
+    const arm=new THREE.CylinderGeometry(0.08,0.1,armLen,8); arm.rotateZ(Math.PI/2); arm.rotateY(-Math.atan2(-nz,-nx)); arm.translate(px-nx*armLen/2,6.9,pz-nz*armLen/2); armG.push(arm);
+    const bx=px-nx*(armLen-0.8), bz=pz-nz*(armLen-0.8);
+    const box=new THREE.BoxGeometry(1.25,0.36,0.3); box.rotateY(-Math.atan2(-nz,-nx)); box.translate(bx,6.6,bz); boxG.push(box);
+    const lamp=new THREE.SphereGeometry(0.12,8,6); lamp.translate(bx+nx*0.45,6.6,bz+nz*0.45); (Math.random()<0.5?lampR:lampG).push(lamp);
+  }
+  const grey=new THREE.MeshStandardMaterial({color:'#8c9094',roughness:0.5,metalness:0.6});
+  addMerged(poleG,grey); addMerged(armG,grey); addMerged(boxG,new THREE.MeshStandardMaterial({color:'#2a2b2d',roughness:0.6}));
+  addMerged(lampR,new THREE.MeshBasicMaterial({color:'#ff3a2a'}),false); addMerged(lampG,new THREE.MeshBasicMaterial({color:'#2cff9a'}),false);
+}
+
+// ---------- 시점 ----------
+const views=[];
+function centerOfRoad(name){ const rs=D.R.filter(r=>r.n===name); if(!rs.length) return null; const all=rs.flatMap(r=>r.p); const m=all[Math.floor(all.length/2)]; return m; }
+function nearestOnRoad(name, x,z){ let best=null,bd=1e9; for(const r of D.R) if(r.n===name) for(const p of r.p){const d=Math.hypot(p[0]-x,p[1]-z); if(d<bd){bd=d;best=p;}} return best; }
+views.push({n:'국제업무지구 전경', pos:[900,700,1100], tgt:[0,0,0]});
+views.push({n:'센트럴파크 상공', pos:[-150,320,520], tgt:[-100,0,0]});
+function crossOf(a,b){ let best=null,bd=1e9; const A=D.R.filter(r=>r.n===a), B=D.R.filter(r=>r.n===b);
+  for(const ra of A) for(let i=0;i<ra.p.length;i++){ const p=ra.p[i]; for(const rb of B) for(const q of rb.p){ const d=Math.hypot(p[0]-q[0],p[1]-q[1]); if(d<bd){bd=d; const j=Math.min(i+1,ra.p.length-1), k=Math.max(0,j-1); best={p, dir:[ra.p[j][0]-ra.p[k][0], ra.p[j][1]-ra.p[k][1]]};} } }
+  if(!best) return null; const L=Math.hypot(...best.dir)||1; best.dir=[best.dir[0]/L,best.dir[1]/L]; return best; }
+// 사용자 사진을 찍은 지점 (도로명 교차점 기준)
+for(const [label,a,b,back,side,flip] of [
+  ['센트럴로 · G타워 앞 (사진)','센트럴로','아트센터대로',-45,-5,1],
+  ['해돋이로 상가거리 (사진)','해돋이로','센트럴로',-40,-4,1],
+  ['컨벤시아대로 · 포스코타워 방향 (사진)','컨벤시아대로','센트럴로',-60,-6,1],
+  ['인천타워대로 · 센트럴파크','인천타워대로','센트럴로',-50,-6,1],
+  ['아트센터대로','아트센터대로','센트럴로',-50,-6,-1]]){
+  const c=crossOf(a,b); if(!c) continue; const [dx,dz]=[c.dir[0]*flip,c.dir[1]*flip], nx=-dz, nz=dx;
+  const px=c.p[0]+dx*back+nx*side, pz=c.p[1]+dz*back+nz*side;
+  views.push({n:label, pos:[px,1.6,pz], tgt:[px+dx*60,8,pz+dz*60], street:true});
+}
+const sel=document.getElementById('view');
+views.forEach((v,i)=>{const o=document.createElement('option');o.value=i;o.textContent=v.n;sel.appendChild(o);});
+let walking=false;
+function go(v){
+  camera.position.set(...v.pos); controls.target.set(...v.tgt);
+  walking=!!v.street; document.getElementById('walk').classList.toggle('on',walking);
+  controls.minDistance = walking?0.5:20; controls.update();
+}
+sel.onchange=()=>go(views[+sel.value]);
+document.getElementById('walk').onclick=()=>{
+  if(walking){ go(views[0]); sel.value=0; return; }
+  const t=controls.target; camera.position.set(t.x, 1.6, t.z+30); controls.target.set(t.x,6,t.z); walking=true;
+  document.getElementById('walk').classList.add('on'); controls.minDistance=0.5; controls.update();
+};
+document.getElementById('unv').onclick=e=>{ if(!meshes.unv) return; meshes.unv.visible=!meshes.unv.visible; e.target.classList.toggle('on',meshes.unv.visible); };
+go(views[0]);
+
+// 거리 시점: 지상 1.6m 유지
+controls.addEventListener('change',()=>{ if(walking){ const dy=1.6-camera.position.y; camera.position.y=1.6; controls.target.y+=dy; } });
+
+const nV=D.B.filter(b=>b.v).length, nU=D.B.length-nV;
+document.getElementById('info').innerHTML =
+ `실제 OpenStreetMap 데이터 · 건물 ${D.B.length.toLocaleString()}동 (높이 확인 ${nV.toLocaleString()} / 미확인 ${nU}) · 도로 ${D.R.length.toLocaleString()} · 신호등 ${D.pts.sig.length} · 횡단보도 ${D.pts.cross.length}<br>드래그: 회전 · 두 손가락: 이동/확대 · 건물을 탭하면 이름·높이 출처 표시`;
+
+// ---------- 건물 탭 ----------
+const ray=new THREE.Raycaster(), ptr=new THREE.Vector2();
+function pointInPoly(x,z,r){ let ins=false; for(let i=0,j=r.length-1;i<r.length;j=i++){ const xi=r[i][0],zi=r[i][1],xj=r[j][0],zj=r[j][1]; if(((zi>z)!==(zj>z))&&(x<(xj-xi)*(z-zi)/(zj-zi)+xi)) ins=!ins; } return ins; }
+let downAt=null;
+renderer.domElement.addEventListener('pointerdown',e=>downAt=[e.clientX,e.clientY]);
+renderer.domElement.addEventListener('pointerup',e=>{
+  if(!downAt||Math.hypot(e.clientX-downAt[0],e.clientY-downAt[1])>6) return;
+  ptr.set(e.clientX/innerWidth*2-1, -(e.clientY/innerHeight)*2+1); ray.setFromCamera(ptr,camera);
+  const hit=ray.intersectObjects(Object.values(meshes).filter(m=>m.visible))[0]; const box=document.getElementById('pick');
+  if(!hit){ box.style.display='none'; return; }
+  const p=hit.point; const b=pickList.find(b=>pointInPoly(p.x,p.z,b.r));
+  if(!b){ box.style.display='none'; return; }
+  box.style.display='block';
+  box.innerHTML = `<b>${b.n||'(이름 없음)'}</b><br>높이 ${b.h}m · 용도 ${b.t}<br>${b.v? (b.s? '출처: '+b.s : '출처: OpenStreetMap') : '⚠ 높이 미확인 (조사 중)'}`;
+});
+
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+renderer.setAnimationLoop(()=>{controls.update();renderer.render(scene,camera);});
+</script>
+</body>
+</html>
