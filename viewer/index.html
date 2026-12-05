@@ -39,7 +39,7 @@ const renderer = new THREE.WebGLRenderer({antialias:true, logarithmicDepthBuffer
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));
 renderer.setSize(innerWidth,innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 0.72;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
@@ -55,7 +55,19 @@ const controls = new MapControls(camera, renderer.domElement);
 controls.enableDamping = true; controls.dampingFactor = 0.08; controls.screenSpacePanning = false;
 controls.maxPolarAngle = Math.PI*0.47; controls.minDistance = 30; controls.maxDistance = 9000;
 
-scene.add(new THREE.HemisphereLight('#eef1f4','#7a7a74',2.2));
+// 흐린 하늘 HDRI (Poly Haven 'Overcast Soil Pure Sky', CC0) → 하늘 배경 + 유리 반사
+{
+  // HDR을 PNG 두 장(RGB 가수 + 지수)으로 나눠 실어 옴 → 부동소수 텍스처로 복원
+  const img = async u => { const im=new Image(); im.src=u; await im.decode(); const c=document.createElement('canvas'); c.width=im.width; c.height=im.height; const x=c.getContext('2d'); x.drawImage(im,0,0); return x.getImageData(0,0,c.width,c.height); };
+  const [A,B] = await Promise.all([img('tex/sky_rgb.png'), img('tex/sky_exp.png')]);
+  const W=A.width, H=A.height, F=new Float32Array(W*H*4);
+  for(let i=0;i<W*H;i++){ const k=Math.pow(2, B.data[i*4]-128)/255; F[i*4]=A.data[i*4]*k; F[i*4+1]=A.data[i*4+1]*k; F[i*4+2]=A.data[i*4+2]*k; F[i*4+3]=1; }
+  const hdr = new THREE.DataTexture(F,W,H,THREE.RGBAFormat,THREE.FloatType); hdr.flipY=true; hdr.needsUpdate=true; hdr.magFilter=hdr.minFilter=THREE.LinearFilter;
+  hdr.mapping = THREE.EquirectangularReflectionMapping; hdr.colorSpace=THREE.LinearSRGBColorSpace;
+  const pm = new THREE.PMREMGenerator(renderer); const env = pm.fromEquirectangular(hdr).texture;
+  scene.environment = env; scene.background = hdr; scene.backgroundIntensity = 1.1; scene.environmentIntensity = 0.75;
+}
+scene.add(new THREE.HemisphereLight('#eef1f4','#7a7a74',0.9));
 const sun = new THREE.DirectionalLight('#ffffff',0.9);
 sun.position.set(-600,900,500); sun.castShadow = true;
 sun.shadow.mapSize.set(4096,4096);
@@ -78,6 +90,45 @@ function flatMesh(polys, color, y, rough=0.95){
   m.receiveShadow = true; scene.add(m); return m;
 }
 
+
+// ---------- 실사 텍스처 (Poly Haven·ambientCG, CC0) ----------
+const TL=new THREE.TextureLoader();
+function tex(name, srgb=false){ const t=TL.load('tex/'+name); t.wrapS=t.wrapT=THREE.RepeatWrapping; t.anisotropy=renderer.capabilities.getMaxAnisotropy(); if(srgb) t.colorSpace=THREE.SRGBColorSpace; return t; }
+// 바닥류: 월드 좌표(XZ) 평면 매핑, size = 텍스처 한 장이 덮는 실제 m
+function groundMat(base, size, tint, extra={}){
+  const {noRough,noNormal,...mo}=extra; const m=new THREE.MeshStandardMaterial({color:tint||'#ffffff', roughness:1, ...mo});
+  const D=tex(base+'_diffuse_1k.jpg',true), N=null, R=extra.noRough?null:tex(base+'_rough_1k.jpg');
+  m.onBeforeCompile=s=>{
+    s.uniforms.tD={value:D}; s.uniforms.tN={value:N}; s.uniforms.tR={value:R};
+    s.vertexShader=s.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 vWp;').replace('#include <worldpos_vertex>','#include <worldpos_vertex>\nvWp=(modelMatrix*vec4(transformed,1.0)).xyz;');
+    s.fragmentShader=s.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 vWp; uniform sampler2D tD; uniform sampler2D tN; uniform sampler2D tR;')
+     .replace('#include <map_fragment>',`vec2 guv=vWp.xz/${size.toFixed(2)}; diffuseColor.rgb*=texture2D(tD,guv).rgb;`)
+     .replace('#include <roughnessmap_fragment>',`float roughnessFactor = ${R?'texture2D(tR,guv).g':'0.9'};`);
+  };
+  return m;
+}
+// 건물 외벽: 벽면 방향 수평좌표 u, 높이 y로 매핑. sx, sy = 텍스처 한 장의 실제 폭·높이(m)
+function wallMat(name, sx, sy, roofCol, opts={}){
+  const C=tex(name+'_Color.jpg',true), R=tex(name+'_Roughness.jpg');
+  const m=new THREE.MeshStandardMaterial({color:'#ffffff', roughness:1, metalness:opts.metal??0.15, envMapIntensity:opts.env??1.2});
+  m.onBeforeCompile=s=>{
+    s.uniforms.tC={value:C}; s.uniforms.tR={value:R}; s.uniforms.uRoof={value:new THREE.Color(roofCol)};
+    s.vertexShader=s.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 vWp; varying vec3 vWn;').replace('#include <worldpos_vertex>','#include <worldpos_vertex>\nvWp=(modelMatrix*vec4(transformed,1.0)).xyz; vWn=normalize(mat3(modelMatrix)*objectNormal);');
+    s.fragmentShader=s.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 vWp; varying vec3 vWn; uniform sampler2D tC; uniform sampler2D tR; uniform vec3 uRoof;')
+     .replace('#include <map_fragment>',`
+       float isWall = step(abs(vWn.y),0.5);
+       float u = abs(vWn.x)>abs(vWn.z)? vWp.z*sign(vWn.x) : -vWp.x*sign(vWn.z);
+       vec2 fuv = vec2(u/${sx.toFixed(2)}, vWp.y/${sy.toFixed(2)});
+       vec3 fc = texture2D(tC,fuv).rgb;
+       float fr = texture2D(tR,fuv).g;
+       // 지면 접촉부 어둡게 (간이 앰비언트 오클루전)
+       float ao = mix(0.72,1.0,smoothstep(0.0,4.0,vWp.y));
+       diffuseColor.rgb = mix(uRoof, fc, isWall)*ao;`)
+     .replace('#include <roughnessmap_fragment>','float roughnessFactor = mix(0.85, fr, isWall);');
+  };
+  return m;
+}
+
 // ---------- 지면·공원·물 ----------
 // 바다(기본 바탕) + OSM 해안선 기반 육지 + 토지피복
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(30000,30000), new THREE.MeshStandardMaterial({color:'#56707c',roughness:0.25,metalness:0.1}));
@@ -89,9 +140,9 @@ const GI = await (await fetch('ground.json')).json();
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   const w=GI.x1-GI.x0, h=GI.z1-GI.z0;
   const g=new THREE.PlaneGeometry(w,h); g.rotateX(-Math.PI/2); g.translate(GI.x0+w/2,0,GI.z0+h/2);
-  const gm=new THREE.MeshStandardMaterial({map:tex,roughness:0.95});
+  const gm=new THREE.MeshStandardMaterial({map:tex,roughness:0.95,envMapIntensity:0.35});
   // 위성영상의 그림자(검은 부분)가 바닥에 그대로 찍히지 않게 어두운 값을 들어 올림
-  gm.onBeforeCompile=s=>{ s.fragmentShader=s.fragmentShader.replace('#include <map_fragment>','#include <map_fragment>\n diffuseColor.rgb = max(diffuseColor.rgb, vec3(0.16,0.16,0.13)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42,0.41,0.36), 0.18);'); };
+  gm.onBeforeCompile=s=>{ s.fragmentShader=s.fragmentShader.replace('#include <map_fragment>','#include <map_fragment>\n diffuseColor.rgb = max(diffuseColor.rgb, vec3(0.16,0.16,0.13)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42,0.41,0.36), 0.06); diffuseColor.rgb *= 0.85;'); };
   const m=new THREE.Mesh(g,gm);
   m.receiveShadow=true; scene.add(m);
 }
@@ -151,11 +202,11 @@ for(const r of D.R){
   if(lanes>=2){ whiteSolid.push(ribbon(r.p,0.15,y+0.015,-W/2+0.4), ribbon(r.p,0.15,y+0.015,W/2-0.4)); }
 }
 function addMerged(list, mat, shadow=true){ const L=list.filter(Boolean); if(!L.length) return; const m=new THREE.Mesh(mergeGeometries(L), mat); m.receiveShadow=shadow; scene.add(m); return m; }
-const asphalt = new THREE.MeshStandardMaterial({color:'#55575a',roughness:0.92});
-addMerged(sideG, new THREE.MeshStandardMaterial({color:'#b9b4aa',roughness:0.95}));
-addMerged(bikeG, new THREE.MeshStandardMaterial({color:'#9a4a42',roughness:0.9}));
+const asphalt = groundMat('asphalt_02', 6, '#a4a4a4', {envMapIntensity:0.5});
+addMerged(sideG, groundMat('pavement_03', 2.4, '#a9a59f', {noRough:true, envMapIntensity:0.5}));  // 사진: 회색·황토색 블록 포장
+addMerged(bikeG, new THREE.MeshStandardMaterial({color:'#7a4842',roughness:0.9,envMapIntensity:0.4}));
 addMerged(roadG, asphalt);
-addMerged(curbG, new THREE.MeshStandardMaterial({color:'#c9c6bf',roughness:0.85,side:THREE.DoubleSide}));
+addMerged(curbG, new THREE.MeshStandardMaterial({color:'#bdbab3',roughness:0.85,side:THREE.DoubleSide}));
 const lineMat = (c, dash) => { const m=new THREE.MeshStandardMaterial({color:c,roughness:0.6});
   if(dash) m.onBeforeCompile = s=>{ // 일반도로 차선 점선: 도색 3m / 빈칸 5m (도로교통공단 노면표시 매뉴얼)
     s.vertexShader = s.vertexShader.replace('#include <uv_pars_vertex>','#include <uv_pars_vertex>\nvarying vec2 vD;').replace('#include <begin_vertex>','#include <begin_vertex>\nvD=uv;');
@@ -220,13 +271,14 @@ function facadeMat(base, glass, floorH, colW, glassRatio){
   return m;
 }
 const MATS = {
-  tower: facadeMat('#8d9aa3','#5d7586',3.9,1.5,0.78),     // 커튼월 업무·주상복합 (사진: 청회색 유리)
-  apt:   facadeMat('#e7e6e1','#6c8088',2.9,2.6,0.45),     // 아파트: 흰 벽 + 창 띠
-  low:   facadeMat('#a9a69f','#55636b',4.2,3.0,0.55),     // 상가·근생
+  tower: wallMat('Facade001', 18, 18, '#7d8389', {metal:0.55, env:1.6}),   // 유리 커튼월 (ambientCG Facade001)
+  office: wallMat('Facade006', 24, 24, '#8a8d90', {metal:0.35, env:1.3}),  // 띠창 업무시설 (ambientCG Facade006)
+  apt:   facadeMat('#d9d8d3','#56656c',2.9,2.6,0.45),     // 아파트: 흰 벽 + 창 띠
+  low:   wallMat('Facade019A', 16, 16, '#8f8c86', {metal:0.2}),   // 상가·근생 (ambientCG Facade019A)
   pub:   facadeMat('#c8c4bb','#5d6a70',4.5,4.0,0.35),
   unv:   facadeMat('#a9a69f','#55636b',4.2,3.0,0.55),
 };
-const groups={tower:[],apt:[],low:[],pub:[],unv:[]};
+const groups={tower:[],office:[],apt:[],low:[],pub:[],unv:[]};
 const pickList=[];
 for(const b of D.B){
   if(b.r.length<3) continue;
@@ -238,6 +290,7 @@ for(const b of D.B){
   if(!b.v) k='unv';
   else if(['apartments','residential','house','dormitory'].includes(b.t)) k = b.h>90 && /퍼스트월드|아트윈|센트로드/.test(b.n)? 'tower':'apt';
   else if(b.h>=60) k='tower';
+  else if(b.h>=25 && ['office','commercial','hotel','yes'].includes(b.t)) k='office';
   else if(['school','public','civic','museum','university'].includes(b.t)) k='pub';
   else k='low';
   groups[k].push(g); pickList.push(b);
