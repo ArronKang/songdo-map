@@ -28,14 +28,14 @@ button.on{background:#2b2d31;color:#fff}
 <div id="pick"></div>
 <script type="module">
 import * as THREE from 'three';
-import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {MapControls} from 'three/addons/controls/MapControls.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {Tree} from 'ez-tree';
 
 const D = await (await fetch('songdo_core.json')).json();
 document.getElementById('load').remove();
 
-const renderer = new THREE.WebGLRenderer({antialias:true});
+const renderer = new THREE.WebGLRenderer({antialias:true, logarithmicDepthBuffer:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));
 renderer.setSize(innerWidth,innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -49,16 +49,18 @@ const scene = new THREE.Scene();
 const SKY = new THREE.Color('#d4d7da');
 scene.background = SKY;
 scene.fog = new THREE.FogExp2(SKY, 0.00042);
-const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.3, 9000);
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true; controls.maxPolarAngle = Math.PI*0.495;
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.5, 9000);
+// 상공: 지도식 조작 (한 손가락 이동, 두 손가락 회전·확대)
+const controls = new MapControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.08; controls.screenSpacePanning = false;
+controls.maxPolarAngle = Math.PI*0.47; controls.minDistance = 30; controls.maxDistance = 4000;
 
 scene.add(new THREE.HemisphereLight('#eef1f4','#7a7a74',2.2));
 const sun = new THREE.DirectionalLight('#ffffff',0.9);
 sun.position.set(-600,900,500); sun.castShadow = true;
 sun.shadow.mapSize.set(4096,4096);
 Object.assign(sun.shadow.camera,{left:-1600,right:1600,top:1600,bottom:-1600,near:10,far:3000});
-sun.shadow.bias=-0.0004; sun.shadow.radius=6;
+sun.shadow.bias=-0.0005; sun.shadow.normalBias=0.6; sun.shadow.radius=4;
 scene.add(sun);
 
 // ---------- 공용 ----------
@@ -79,8 +81,8 @@ function flatMesh(polys, color, y, rough=0.95){
 // ---------- 지면·공원·물 ----------
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(12000,12000), new THREE.MeshStandardMaterial({color:'#a7a59e',roughness:1}));
 ground.rotation.x=-Math.PI/2; ground.receiveShadow=true; scene.add(ground);
-flatMesh(D.K, '#8d9172', 0.03);            // 겨울 잔디 (사진: 누런빛 도는 녹색)
-const water = flatMesh(D.W, '#6f8796', 0.06, 0.15);
+flatMesh(D.K, '#8d9172', 0.02);            // 겨울 잔디 (사진: 누런빛 도는 녹색)
+const water = flatMesh(D.W, '#6f8796', 0.04, 0.15);
 if(water){ water.material.metalness=0.2; water.material.envMapIntensity=1; }
 
 // ---------- 도로 ----------
@@ -111,30 +113,30 @@ const roadG=[], sideG=[], bikeG=[], whiteDash=[], whiteSolid=[], yellow=[];
 const roadInfo=[]; // 횡단보도 방향 계산용
 for(const r of D.R){
   const h=r.h;
-  if(PATHW[h]){ const g=ribbon(r.p, PATHW[h], 0.05); if(g) (h==='cycleway'?bikeG:sideG).push(g); continue; }
+  if(PATHW[h]){ if(r.c) continue; const g=ribbon(r.p, PATHW[h], h==='cycleway'?0.13:0.15); if(g) (h==='cycleway'?bikeG:sideG).push(g); continue; }
   if(!LANEW[h]) continue;
   const lanes = r.l || DEFL[h] || 2, lw = LANEW[h];
   const W = r.w || lanes*lw;
-  const y = 0.08 + (r.b? 0:0);
+  const y = 0.06;
   const g=ribbon(r.p, W, y); if(!g) continue; roadG.push(g);
   roadInfo.push({p:r.p, W, h, n:r.n, lanes, o:r.o});
   if(h==='service') continue;
   // 차선: 양방향이면 중앙 황색 복선, 차로 사이 백색 점선
   if(!r.o && lanes>=2){
-    yellow.push(ribbon(r.p,0.15,y+0.01,-0.18), ribbon(r.p,0.15,y+0.01,0.18));
+    yellow.push(ribbon(r.p,0.15,y+0.015,-0.18), ribbon(r.p,0.15,y+0.015,0.18));
     const per = Math.floor(lanes/2);
-    for(let k=1;k<per;k++){ whiteDash.push(ribbon(r.p,0.15,y+0.01,-k*lw), ribbon(r.p,0.15,y+0.01,k*lw)); }
+    for(let k=1;k<per;k++){ whiteDash.push(ribbon(r.p,0.15,y+0.015,-k*lw), ribbon(r.p,0.15,y+0.015,k*lw)); }
   } else if(lanes>=2){
-    for(let k=1;k<lanes;k++) whiteDash.push(ribbon(r.p,0.15,y+0.01,-W/2+k*lw));
+    for(let k=1;k<lanes;k++) whiteDash.push(ribbon(r.p,0.15,y+0.015,-W/2+k*lw));
   }
-  if(lanes>=2){ whiteSolid.push(ribbon(r.p,0.15,y+0.01,-W/2+0.4), ribbon(r.p,0.15,y+0.01,W/2-0.4)); }
+  if(lanes>=2){ whiteSolid.push(ribbon(r.p,0.15,y+0.015,-W/2+0.4), ribbon(r.p,0.15,y+0.015,W/2-0.4)); }
 }
 function addMerged(list, mat, shadow=true){ const L=list.filter(Boolean); if(!L.length) return; const m=new THREE.Mesh(mergeGeometries(L), mat); m.receiveShadow=shadow; scene.add(m); return m; }
-const asphalt = new THREE.MeshStandardMaterial({color:'#55575a',roughness:0.92,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-4});
-addMerged(sideG, new THREE.MeshStandardMaterial({color:'#b9b4aa',roughness:0.95,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2}));
-addMerged(bikeG, new THREE.MeshStandardMaterial({color:'#9a4a42',roughness:0.9,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-3}));
+const asphalt = new THREE.MeshStandardMaterial({color:'#55575a',roughness:0.92});
+addMerged(sideG, new THREE.MeshStandardMaterial({color:'#b9b4aa',roughness:0.95}));
+addMerged(bikeG, new THREE.MeshStandardMaterial({color:'#9a4a42',roughness:0.9}));
 addMerged(roadG, asphalt);
-const lineMat = (c, dash) => { const m=new THREE.MeshStandardMaterial({color:c,roughness:0.6,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-8});
+const lineMat = (c, dash) => { const m=new THREE.MeshStandardMaterial({color:c,roughness:0.6});
   if(dash) m.onBeforeCompile = s=>{ // 일반도로 차선 점선: 도색 3m / 빈칸 5m (도로교통공단 노면표시 매뉴얼)
     s.vertexShader = s.vertexShader.replace('#include <uv_pars_vertex>','#include <uv_pars_vertex>\nvarying vec2 vD;').replace('#include <begin_vertex>','#include <begin_vertex>\nvD=uv;');
     s.fragmentShader = s.fragmentShader.replace('#include <clipping_planes_pars_fragment>','#include <clipping_planes_pars_fragment>\nvarying vec2 vD;').replace('void main() {','void main() {\nif(mod(vD.x,8.0)>3.0) discard;'); };
@@ -164,7 +166,7 @@ for(const c of D.pts.cross){
     const t=-len/2+k*1.0+0.25;
     const cx=c[0]+nx*t, cz=c[1]+nz*t;
     const g=new THREE.PlaneGeometry(0.5,4); g.rotateX(-Math.PI/2);
-    g.rotateY(-Math.atan2(nz,nx)); g.translate(cx,0.1,cz);
+    g.rotateY(-Math.atan2(nz,nx)); g.translate(cx,0.09,cz);
     (school?cwY:cwW).push(g);
   }
 }
@@ -186,7 +188,7 @@ function facadeMat(base, glass, floorH, colW, glassRatio){
         float fy = fract(vW.y/${floorH.toFixed(2)});
         float fx = fract(u/${colW.toFixed(2)});
         float win = step(${(1-glassRatio).toFixed(2)}, fy) * step(0.08,fx)*step(fx,0.92);
-        float lod = clamp(max(fwidth(vW.y/${floorH.toFixed(2)}), fwidth(u/${colW.toFixed(2)}))*2.5-0.4,0.0,1.0);
+        float lod = clamp(max(fwidth(vW.y/${floorH.toFixed(2)}), fwidth(u/${colW.toFixed(2)}))*4.0-0.25,0.0,1.0);
         if(vW.y<${(floorH*0.95).toFixed(2)}) win = step(0.15,fy)*step(0.05,fx)*step(fx,0.95);
         float rnd = fract(sin(dot(floor(vec2(u/${colW.toFixed(2)},vW.y/${floorH.toFixed(2)})),vec2(12.9898,78.233)))*43758.5);
         vec3 g = uGlass*(0.85+0.3*rnd) + vec3(0.06)*smoothstep(0.0,1.0,vN.y*0.5+0.5);
@@ -347,26 +349,58 @@ for(const [label,a,b,back,side,flip] of [
 const sel=document.getElementById('view');
 views.forEach((v,i)=>{const o=document.createElement('option');o.value=i;o.textContent=v.n;sel.appendChild(o);});
 let walking=false;
+// 거리 시점: 1인칭 (드래그=둘러보기, 왼쪽 아래 조이스틱/WASD=걷기)
+const look={yaw:0,pitch:0}, keys={}, joy={x:0,y:0,id:null,ox:0,oy:0};
+const joyEl=document.createElement('div');
+joyEl.style.cssText='position:fixed;left:24px;bottom:70px;width:110px;height:110px;border-radius:50%;background:rgba(255,255,255,.35);border:2px solid rgba(255,255,255,.7);display:none;touch-action:none;z-index:5';
+const knob=document.createElement('div'); knob.style.cssText='position:absolute;left:35px;top:35px;width:40px;height:40px;border-radius:50%;background:rgba(40,40,44,.7)'; joyEl.appendChild(knob); document.body.appendChild(joyEl);
+const runEl=document.createElement('button'); runEl.textContent='달리기'; runEl.style.cssText='position:fixed;right:20px;bottom:90px;display:none;z-index:5'; document.body.appendChild(runEl);
+let running=false; runEl.onclick=()=>{running=!running; runEl.classList.toggle('on',running);};
+joyEl.addEventListener('pointerdown',e=>{joy.id=e.pointerId; const r=joyEl.getBoundingClientRect(); joy.ox=r.left+55; joy.oy=r.top+55; joyEl.setPointerCapture(e.pointerId); e.stopPropagation();});
+joyEl.addEventListener('pointermove',e=>{ if(e.pointerId!==joy.id) return; let dx=e.clientX-joy.ox, dy=e.clientY-joy.oy; const L=Math.hypot(dx,dy), m=45; if(L>m){dx*=m/L;dy*=m/L;} joy.x=dx/m; joy.y=dy/m; knob.style.left=(35+dx)+'px'; knob.style.top=(35+dy)+'px'; });
+const joyEnd=e=>{ if(e.pointerId!==joy.id) return; joy.id=null; joy.x=joy.y=0; knob.style.left='35px'; knob.style.top='35px'; };
+joyEl.addEventListener('pointerup',joyEnd); joyEl.addEventListener('pointercancel',joyEnd);
+addEventListener('keydown',e=>keys[e.code]=true); addEventListener('keyup',e=>keys[e.code]=false);
+let lookPtr=null, lp=[0,0];
+renderer.domElement.addEventListener('pointerdown',e=>{ if(!walking||lookPtr!==null) return; lookPtr=e.pointerId; lp=[e.clientX,e.clientY]; });
+renderer.domElement.addEventListener('pointermove',e=>{ if(!walking||e.pointerId!==lookPtr) return;
+  look.yaw -= (e.clientX-lp[0])*0.0042; look.pitch = Math.max(-1.2,Math.min(1.2, look.pitch-(e.clientY-lp[1])*0.0042)); lp=[e.clientX,e.clientY]; });
+const lookEnd=e=>{ if(e.pointerId===lookPtr) lookPtr=null; };
+renderer.domElement.addEventListener('pointerup',lookEnd); renderer.domElement.addEventListener('pointercancel',lookEnd);
+const eye=new THREE.Vector3();
+function setWalk(on, pos, dir){
+  walking=on; controls.enabled=!on; joyEl.style.display=runEl.style.display=on?'block':'none';
+  document.getElementById('walk').classList.toggle('on',on);
+  if(on){ eye.set(pos[0],1.6,pos[2]); look.yaw=Math.atan2(-dir[0],-dir[2]); look.pitch=0.05; }
+}
 function go(v){
-  camera.position.set(...v.pos); controls.target.set(...v.tgt);
-  walking=!!v.street; document.getElementById('walk').classList.toggle('on',walking);
-  controls.minDistance = walking?0.5:20; controls.update();
+  if(v.street){ setWalk(true, v.pos, [v.tgt[0]-v.pos[0],0,v.tgt[2]-v.pos[2]]); }
+  else { setWalk(false); camera.position.set(...v.pos); controls.target.set(...v.tgt); controls.update(); }
 }
 sel.onchange=()=>go(views[+sel.value]);
 document.getElementById('walk').onclick=()=>{
-  if(walking){ go(views[0]); sel.value=0; return; }
-  const t=controls.target; camera.position.set(t.x, 1.6, t.z+30); controls.target.set(t.x,6,t.z); walking=true;
-  document.getElementById('walk').classList.add('on'); controls.minDistance=0.5; controls.update();
+  if(walking){ const t=eye; setWalk(false); camera.position.set(t.x+250,320,t.z+250); controls.target.set(t.x,0,t.z); controls.update(); return; }
+  const t=controls.target; setWalk(true,[t.x,1.6,t.z],[t.x-camera.position.x,0,t.z-camera.position.z]);
 };
 document.getElementById('unv').onclick=e=>{ if(!meshes.unv) return; meshes.unv.visible=!meshes.unv.visible; e.target.classList.toggle('on',meshes.unv.visible); };
+const clock=new THREE.Clock();
+function stepWalk(){
+  const dt=Math.min(clock.getDelta(),0.05);
+  if(!walking) return;
+  let f=-joy.y, s=joy.x;
+  if(keys.KeyW||keys.ArrowUp) f+=1; if(keys.KeyS||keys.ArrowDown) f-=1; if(keys.KeyD||keys.ArrowRight) s+=1; if(keys.KeyA||keys.ArrowLeft) s-=1;
+  const sp=(running||keys.ShiftLeft? 14:4.5)*dt;   // 걷기 4.5m/s(체감용), 달리기 14m/s
+  const fx=-Math.sin(look.yaw), fz=-Math.cos(look.yaw);
+  eye.x += (fx*f - fz*s)*sp; eye.z += (fz*f + fx*s)*sp;
+  // 건물 안으로 못 들어가게
+  if(inBuilding(eye.x,eye.z)){ eye.x -= (fx*f - fz*s)*sp; eye.z -= (fz*f + fx*s)*sp; }
+  camera.position.copy(eye);
+  camera.rotation.set(look.pitch, look.yaw, 0, 'YXZ');
+}
 go(views[0]);
-
-// 거리 시점: 지상 1.6m 유지
-controls.addEventListener('change',()=>{ if(walking){ const dy=1.6-camera.position.y; camera.position.y=1.6; controls.target.y+=dy; } });
-
 const nV=D.B.filter(b=>b.v).length, nU=D.B.length-nV;
 document.getElementById('info').innerHTML =
- `실제 OpenStreetMap 데이터 · 건물 ${D.B.length.toLocaleString()}동 (높이 확인 ${nV.toLocaleString()} / 미확인 ${nU}) · 도로 ${D.R.length.toLocaleString()} · 신호등 ${D.pts.sig.length} · 횡단보도 ${D.pts.cross.length} · 가로수 ${treeCount.toLocaleString()}<br>드래그: 회전 · 두 손가락: 이동/확대 · 건물을 탭하면 이름·높이 출처 표시`;
+ `실제 OpenStreetMap 데이터 · 건물 ${D.B.length.toLocaleString()}동 (높이 확인 ${nV.toLocaleString()} / 미확인 ${nU}) · 도로 ${D.R.length.toLocaleString()} · 신호등 ${D.pts.sig.length} · 횡단보도 ${D.pts.cross.length} · 가로수 ${treeCount.toLocaleString()}<br>상공: 한 손가락 이동 · 두 손가락 회전/확대 &nbsp;|&nbsp; 거리: 드래그로 둘러보기 · 조이스틱으로 걷기 · 건물 탭 = 이름·높이 출처`;
 
 // ---------- 건물 탭 ----------
 const ray=new THREE.Raycaster(), ptr=new THREE.Vector2();
@@ -385,7 +419,7 @@ renderer.domElement.addEventListener('pointerup',e=>{
 });
 
 addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
-renderer.setAnimationLoop(()=>{controls.update();updateTreeLOD();renderer.render(scene,camera);});
+renderer.setAnimationLoop(()=>{ if(!walking) controls.update(); stepWalk(); updateTreeLOD();renderer.render(scene,camera);});
 </script>
 </body>
 </html>

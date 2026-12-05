@@ -31,7 +31,7 @@ for f in F:
     if not any(inb(c) for c in cs): continue
     hw=p.get('highway')
     if hw:
-      R.append({'h':hw,'l':num(p.get('lanes')),'w':num(p.get('width')),'o':1 if p.get('oneway')=='yes' else 0,'n':p.get('name',''),'b':1 if p.get('bridge') else 0,'lv':int(num(p.get('layer')) or 0),'p':[P(c) for c in cs]})
+      R.append({'h':hw,'l':num(p.get('lanes')),'w':num(p.get('width')),'o':1 if p.get('oneway')=='yes' else 0,'n':p.get('name',''),'b':1 if p.get('bridge') else 0,'c':1 if (p.get('footway')=='crossing' or p.get('cycleway')=='crossing' or p.get('path')=='crossing') else 0,'lv':int(num(p.get('layer')) or 0),'p':[P(c) for c in cs]})
     elif p.get('waterway'): pass
     continue
   if not polys: continue
