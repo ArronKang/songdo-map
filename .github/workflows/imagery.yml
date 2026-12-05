@@ -1,0 +1,20 @@
+name: imagery
+on:
+  push:
+    paths: ['.github/workflows/imagery.yml','scripts/imagery.py']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  img:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install pillow numpy
+      - run: mkdir -p data && python scripts/imagery.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add data/s2_2023_2m.*
+          git commit -m "Songdo Sentinel-2 cloudless 2023 imagery" || echo nothing
+          git pull --rebase && git push
